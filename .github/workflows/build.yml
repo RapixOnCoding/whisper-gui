@@ -54,9 +54,22 @@ jobs:
           Copy-Item target\release\whisper-gui.exe "dist\$name\WhisperGUI.exe"
           Copy-Item dist-extra\models-README.txt "dist\$name\models\README.txt"
           Copy-Item README.md "dist\$name\README.txt"
-          $crt = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" -Directory -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
-          if (-not $crt) { throw "Visual C++ runtime folder not found on the runner" }
-          Copy-Item "$($crt.FullName)\*.dll" "dist\$name\"
+          # Ship the Visual C++ runtime next to the exe so nothing has to be installed on the target PC
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          $crt = $null
+          if ($vs) {
+            $crt = Get-ChildItem "$vs\VC\Redist\MSVC" -Recurse -Directory -Filter "Microsoft.VC14*.CRT" -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } | Sort-Object FullName | Select-Object -Last 1
+          }
+          if ($crt) {
+            Copy-Item "$($crt.FullName)\*.dll" "dist\$name\"
+          } else {
+            Write-Host "Redist folder not found, copying runtime DLLs from System32"
+            foreach ($f in "vcruntime140.dll","vcruntime140_1.dll","msvcp140.dll","msvcp140_1.dll") {
+              if (Test-Path "$env:WINDIR\System32\$f") { Copy-Item "$env:WINDIR\System32\$f" "dist\$name\" }
+            }
+          }
+          if (-not (Test-Path "dist\$name\vcruntime140.dll")) { throw "vcruntime140.dll could not be bundled" }
           Compress-Archive -Path "dist\$name\*" -DestinationPath "dist\$name.zip"
           Get-ChildItem dist
 
