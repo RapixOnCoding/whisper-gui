@@ -1,0 +1,72 @@
+name: Build Windows app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: Vulkan
+            flags: "--features vulkan"
+          - variant: CPU
+            flags: ""
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.variant }}
+
+      - name: Install Vulkan SDK (Vulkan variant only)
+        if: matrix.variant == 'Vulkan'
+        shell: pwsh
+        run: |
+          curl.exe -L -o "$env:RUNNER_TEMP\vulkan-sdk.exe" "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe"
+          & "$env:RUNNER_TEMP\vulkan-sdk.exe" --accept-licenses --default-answer --confirm-command install
+          $sdk = (Get-ChildItem C:\VulkanSDK | Sort-Object Name | Select-Object -Last 1).FullName
+          if (-not $sdk) { throw "Vulkan SDK was not installed" }
+          Add-Content $env:GITHUB_ENV "VULKAN_SDK=$sdk"
+          Add-Content $env:GITHUB_PATH "$sdk\Bin"
+          Write-Host "Vulkan SDK at $sdk"
+
+      - name: Run tests
+        run: cargo test --release ${{ matrix.flags }}
+
+      - name: Build
+        run: cargo build --release ${{ matrix.flags }}
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $name = "WhisperGUI-${{ matrix.variant }}-win64"
+          New-Item -ItemType Directory -Force -Path "dist\$name\models" | Out-Null
+          Copy-Item target\release\whisper-gui.exe "dist\$name\WhisperGUI.exe"
+          Copy-Item dist-extra\models-README.txt "dist\$name\models\README.txt"
+          Copy-Item README.md "dist\$name\README.txt"
+          $crt = Get-ChildItem "C:\Program Files\Microsoft Visual Studio\2022\*\VC\Redist\MSVC\*\x64\Microsoft.VC14*.CRT" -Directory -ErrorAction SilentlyContinue | Sort-Object FullName | Select-Object -Last 1
+          if (-not $crt) { throw "Visual C++ runtime folder not found on the runner" }
+          Copy-Item "$($crt.FullName)\*.dll" "dist\$name\"
+          Compress-Archive -Path "dist\$name\*" -DestinationPath "dist\$name.zip"
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WhisperGUI-${{ matrix.variant }}-win64
+          path: dist/WhisperGUI-${{ matrix.variant }}-win64.zip
+
+      - name: Attach to release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/WhisperGUI-${{ matrix.variant }}-win64.zip
