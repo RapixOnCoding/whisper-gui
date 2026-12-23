@@ -9,6 +9,8 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    # The GPU build is a bonus: if it fails, the CPU zip is still produced
+    continue-on-error: ${{ matrix.variant == 'Vulkan' }}
     permissions:
       contents: write
     strategy:
@@ -35,13 +37,25 @@ jobs:
         if: matrix.variant == 'Vulkan'
         shell: pwsh
         run: |
-          curl.exe -L -o "$env:RUNNER_TEMP\vulkan-sdk.exe" "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe"
-          & "$env:RUNNER_TEMP\vulkan-sdk.exe" --accept-licenses --default-answer --confirm-command install
-          $sdk = (Get-ChildItem C:\VulkanSDK | Sort-Object Name | Select-Object -Last 1).FullName
-          if (-not $sdk) { throw "Vulkan SDK was not installed" }
+          # Pinned: the newest SDK's shader compiler rejects some shaders of the bundled whisper.cpp
+          $ver = "1.4.313.2"
+          $installer = "$env:RUNNER_TEMP\vulkan-sdk-installer.exe"
+          $urls = @(
+            "https://sdk.lunarg.com/sdk/download/$ver/windows/VulkanSDK-$ver-Installer.exe",
+            "https://sdk.lunarg.com/sdk/download/$ver/windows/vulkan_sdk.exe"
+          )
+          $ok = $false
+          foreach ($u in $urls) {
+            curl.exe -fL -o $installer $u
+            if ($LASTEXITCODE -eq 0 -and (Test-Path $installer) -and ((Get-Item $installer).Length -gt 10MB)) { $ok = $true; break }
+          }
+          if (-not $ok) { throw "Could not download Vulkan SDK $ver" }
+          & $installer --accept-licenses --default-answer --confirm-command install
+          $sdk = "C:\VulkanSDK\$ver"
+          if (-not (Test-Path "$sdk\Bin\glslc.exe")) { throw "Vulkan SDK $ver was not installed" }
           Add-Content $env:GITHUB_ENV "VULKAN_SDK=$sdk"
           Add-Content $env:GITHUB_PATH "$sdk\Bin"
-          Write-Host "Vulkan SDK at $sdk"
+          & "$sdk\Bin\glslc.exe" --version
 
       - name: Run tests
         run: cargo test --release ${{ matrix.flags }}
